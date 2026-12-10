@@ -646,3 +646,60 @@ def sample_batch(stream, batch_size, n_ctx, generator=None):
 
     return batch
 
+# Step 7 - param_groups
+def param_groups(modules, weight_decay=0.01):
+    """Separate parameters into weight-decay and no-weight-decay groups.
+
+    Parameters with two or more dimensions (weight matrices and
+    embedding tables) receive weight decay.
+
+    One-dimensional parameters (biases and LayerNorm gains) do not.
+
+    Args:
+        modules (list): List of nn.Module instances.
+        weight_decay (float): Weight decay coefficient.
+
+    Returns:
+        list: Two optimizer parameter groups:
+            1. Parameters with weight decay.
+            2. Parameters without weight decay.
+    """
+    decayed = []
+    not_decayed = []
+
+    # Track parameter identities to prevent duplicate entries
+    # when multiple modules share parameters.
+    seen = set()
+
+    # Process modules and their parameters in the supplied order.
+    for module in modules:
+        for param in module.parameters():
+
+            # Avoid adding the same parameter more than once.
+            param_id = id(param)
+
+            if param_id in seen:
+                continue
+
+            seen.add(param_id)
+
+            # Apply weight decay to parameters with at least 2 dimensions.
+            if param.ndim >= 2:
+                decayed.append(param)
+
+            # Exclude one-dimensional parameters from weight decay.
+            else:
+                not_decayed.append(param)
+
+    # Return parameter groups compatible with AdamW.
+    return [
+        {
+            "params": decayed,
+            "weight_decay": weight_decay
+        },
+        {
+            "params": not_decayed,
+            "weight_decay": 0.0
+        }
+    ]
+
