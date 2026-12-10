@@ -844,3 +844,103 @@ def pretrain(
 
     return losses
 
+# Step 10 - build_inputs
+def build_inputs(task, fields, start, delim, extract):
+    """Build task-specific token-ID sequences for GPT-1 fine-tuning.
+
+    Supported tasks:
+        classification:
+            [start] + text + [extract]
+
+        entailment:
+            [start] + premise + [delim] + hypothesis + [extract]
+
+        similarity:
+            Two sequences, one for each ordering of a and b.
+
+        multiple_choice:
+            One sequence per answer, combining context, question,
+            delimiter, and answer.
+
+    Args:
+        task (str): Name of the downstream task.
+        fields (dict): Task-specific fields containing token-ID lists.
+        start (int): Start token ID.
+        delim (int): Delimiter token ID.
+        extract (int): Extraction token ID.
+
+    Returns:
+        list: A list of token-ID sequences.
+
+    Raises:
+        ValueError: If the task is unsupported.
+    """
+    if task == "classification":
+        # Represent a single classification input.
+        sequence = (
+            [start]
+            + list(fields["text"])
+            + [extract]
+        )
+
+        return [sequence]
+
+    elif task == "entailment":
+        # Combine premise and hypothesis into one sequence.
+        sequence = (
+            [start]
+            + list(fields["premise"])
+            + [delim]
+            + list(fields["hypothesis"])
+            + [extract]
+        )
+
+        return [sequence]
+
+    elif task == "similarity":
+        # Create the first sequence: a followed by b.
+        sequence_ab = (
+            [start]
+            + list(fields["a"])
+            + [delim]
+            + list(fields["b"])
+            + [extract]
+        )
+
+        # Create the second sequence: b followed by a.
+        sequence_ba = (
+            [start]
+            + list(fields["b"])
+            + [delim]
+            + list(fields["a"])
+            + [extract]
+        )
+
+        return [sequence_ab, sequence_ba]
+
+    elif task == "multiple_choice":
+        # Retrieve context, optional question, and candidate answers.
+        context = list(fields["context"])
+        question = list(fields.get("question", []))
+        answers = fields["answers"]
+
+        sequences = []
+
+        # Construct one input sequence for each candidate answer.
+        for answer in answers:
+            sequence = (
+                [start]
+                + context
+                + question
+                + [delim]
+                + list(answer)
+                + [extract]
+            )
+
+            sequences.append(sequence)
+
+        return sequences
+
+    else:
+        raise ValueError(f"Unsupported task: {task}")
+

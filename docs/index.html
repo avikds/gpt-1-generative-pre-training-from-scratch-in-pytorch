@@ -227,7 +227,7 @@
               
             </div>
           
-            <div class="part-reveal" style="opacity: 0.6">
+            <div class="part-reveal" style="opacity: 1">
               <h3 class="part-title">Part 4: Fine-Tuning and Zero-Shot Transfer</h3>
               <p class="part-description">Adapt the pre-trained model to labelled tasks with almost no new parameters: rewrite each structured input as token sequences with start, delimiter and extract tokens, read the final state at the extract token through one new linear layer, and fine-tune everything on the classifier loss plus half the language-modelling loss, optionally transferring only the first few blocks. Then use the language model with no fine-tuning at all, through the paper&#39;s zero-shot heuristics.</p>
               

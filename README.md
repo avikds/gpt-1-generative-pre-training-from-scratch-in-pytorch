@@ -19,6 +19,7 @@ python scaffold.py
 - [x] **7.** param_groups
 - [x] **8.** lr_at
 - [x] **9.** pretrain
+- [x] **10.** build_inputs
 
 ---
 
