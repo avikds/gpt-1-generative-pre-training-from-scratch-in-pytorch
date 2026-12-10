@@ -17,6 +17,7 @@ python scaffold.py
 - [x] **5.** lm_loss
 - [x] **6.** sample_batch
 - [x] **7.** param_groups
+- [x] **8.** lr_at
 
 ---
 

@@ -703,3 +703,44 @@ def param_groups(modules, weight_decay=0.01):
         }
     ]
 
+# Step 8 - lr_at
+def lr_at(step, total, max_lr, warmup, schedule="cosine"):
+    """Calculate the learning rate for a given training step.
+
+    The learning rate increases linearly during warm-up and then
+    decreases according to the selected schedule.
+
+    Args:
+        step (int): Current training step, starting from 0.
+        total (int): Total number of training updates.
+        max_lr (float): Maximum learning rate.
+        warmup (int): Number of warm-up steps.
+        schedule (str): Decay strategy, either "cosine" or "linear".
+
+    Returns:
+        float: Learning rate for the current training step.
+    """
+    # Validate the learning-rate schedule.
+    if schedule not in ("cosine", "linear"):
+        raise ValueError(
+            "schedule must be either 'cosine' or 'linear'."
+        )
+
+    # Phase 1: Linear warm-up.
+    # Increase the learning rate gradually from near zero to max_lr.
+    if step < warmup:
+        return float(max_lr * (step + 1) / warmup)
+
+    # Phase 2: Calculate progress through the decay phase.
+    p = (step - warmup) / max(1, total - warmup)
+
+    # Apply cosine decay.
+    if schedule == "cosine":
+        lr = max_lr * 0.5 * (1.0 + math.cos(math.pi * p))
+
+    # Apply linear decay.
+    else:
+        lr = max_lr * (1.0 - p)
+
+    return float(lr)
+
