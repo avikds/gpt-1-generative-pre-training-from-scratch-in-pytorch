@@ -7,7 +7,21 @@ Assembled from your step-by-step solutions.
 import numpy as np
 
 # Step 1 - learn_bpe
+import re
 import collections
+
+WORD_PATTERN = re.compile(r"[a-z]+|[0-9]|[^\sa-z0-9]")
+
+def split_words(text):
+    """
+    Split lower-case text into words, individual digits,
+    and single punctuation marks.
+
+    Example:
+        "lily's cat." -> ["lily", "'", "s", "cat", "."]
+    """
+    return WORD_PATTERN.findall(text)
+
 
 def learn_bpe(word_counts, n_merges):
     """Learn up to n_merges byte-pair merges from weighted word counts.
