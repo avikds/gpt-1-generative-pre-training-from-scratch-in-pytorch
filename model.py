@@ -379,3 +379,154 @@ class Block(nn.Module):
 
         return out
 
+# Step 4 - GPT1
+class GPT1(nn.Module):
+    """GPT-1 decoder-only Transformer language model.
+
+    Combines learned token and positional embeddings, applies a stack
+    of Transformer blocks, and uses the token embedding matrix itself
+    as the output projection (weight tying).
+    """
+
+    def __init__(
+        self,
+        vocab_size,
+        n_ctx=64,
+        d_model=64,
+        n_layers=4,
+        n_heads=4,
+        d_ff=256,
+        dropout=0.1
+    ):
+        super().__init__()
+
+        self.n_ctx = n_ctx
+
+        # Learned token embeddings (W_e).
+        self.tokens_embed = nn.Embedding(vocab_size, d_model)
+
+        # Learned positional embeddings (W_p).
+        self.positions_embed = nn.Embedding(n_ctx, d_model)
+
+        # Embedding dropout.
+        self.drop = nn.Dropout(dropout)
+
+        # Stack of Transformer blocks.
+        self.blocks = nn.ModuleList([
+            Block(d_model, n_heads, d_ff, dropout)
+            for _ in range(n_layers)
+        ])
+
+        # Initialize all model weights.
+        self.apply(GPT1.init_weights)
+
+    @staticmethod
+    def init_weights(m):
+        """Initialize linear and embedding weights using N(0, 0.02^2).
+
+        Linear biases are initialized to zero.
+        LayerNorm retains its default gain and bias initialization.
+        """
+        if isinstance(m, (nn.Linear, nn.Embedding)):
+
+            nn.init.normal_(m.weight, mean=0.0, std=0.02)
+
+            if isinstance(m, nn.Linear) and m.bias is not None:
+                nn.init.zeros_(m.bias)
+
+    def forward(self, idx):
+        """Generate next-token logits and final hidden states.
+
+        Args:
+            idx (torch.Tensor): Input token IDs of shape (B, T).
+
+        Returns:
+            tuple:
+                logits: Tensor of shape (B, T, vocab_size).
+                h: Final hidden states of shape (B, T, d_model).
+
+        Raises:
+            ValueError: If the input sequence exceeds the context length.
+        """
+        B, T = idx.shape
+
+        # Ensure the input sequence fits within the context window.
+        if T > self.n_ctx:
+            raise ValueError(
+                f"Sequence length {T} exceeds context length {self.n_ctx}."
+            )
+
+        # Token embeddings.
+        token_embeddings = self.tokens_embed(idx)
+
+        # Generate position indices from 0 to T - 1.
+        positions = torch.arange(T, device=idx.device)
+
+        # Retrieve learned positional embeddings.
+        position_embeddings = self.positions_embed(positions)
+
+        # Combine token and positional embeddings.
+        h = token_embeddings + position_embeddings.unsqueeze(0)
+
+        # Apply embedding dropout.
+        h = self.drop(h)
+
+        # Pass hidden states through all Transformer blocks.
+        for block in self.blocks:
+            h = block(h)
+
+        # Weight tying: reuse the token embedding matrix for output logits.
+        # No separate output projection layer is created.
+        logits = h @ self.tokens_embed.weight.T
+
+        return logits, h
+
+    def add_tokens(self, n):
+        """Append n trainable token embeddings to the vocabulary.
+
+        Existing embedding rows are preserved. New rows are initialized
+        from N(0, 0.02^2).
+
+        Args:
+            n (int): Number of new tokens to add.
+
+        Returns:
+            list: Vocabulary IDs assigned to the newly added tokens.
+        """
+        if n < 0:
+            raise ValueError("Number of new tokens cannot be negative.")
+
+        if n == 0:
+            return []
+
+        # Retrieve the existing embedding information.
+        old_embedding = self.tokens_embed
+        old_weights = old_embedding.weight
+
+        old_vocab_size, d_model = old_weights.shape
+
+        # Create an expanded embedding layer on the same device and dtype.
+        new_embedding = nn.Embedding(
+            old_vocab_size + n,
+            d_model
+        ).to(
+            device=old_weights.device,
+            dtype=old_weights.dtype
+        )
+
+        # Preserve existing embeddings and initialize only the new rows.
+        with torch.no_grad():
+            new_embedding.weight[:old_vocab_size].copy_(old_weights)
+
+            nn.init.normal_(
+                new_embedding.weight[old_vocab_size:],
+                mean=0.0,
+                std=0.02
+            )
+
+        # Replace the old embedding layer with the expanded one.
+        self.tokens_embed = new_embedding
+
+        # Return the vocabulary IDs of the newly added tokens.
+        return list(range(old_vocab_size, old_vocab_size + n))
+
