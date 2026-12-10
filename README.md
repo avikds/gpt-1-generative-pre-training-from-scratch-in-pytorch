@@ -20,6 +20,7 @@ python scaffold.py
 - [x] **8.** lr_at
 - [x] **9.** pretrain
 - [x] **10.** build_inputs
+- [x] **11.** task_logits
 
 ---
 

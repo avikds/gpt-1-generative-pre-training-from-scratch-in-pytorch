@@ -944,3 +944,173 @@ def build_inputs(task, fields, start, delim, extract):
     else:
         raise ValueError(f"Unsupported task: {task}")
 
+# Step 11 - task_logits
+def task_logits(model, head, task, batch, special):
+    """Run task-specific examples through GPT-1 and return classifier scores.
+
+    All transformed sequences are combined into one right-padded batch.
+    The final hidden state at each sequence's extract token is passed
+    through dropout and the task-specific classification head.
+
+    Args:
+        model (GPT1): Pre-trained GPT-1 model.
+        head (nn.Module): Task-specific linear classification layer.
+        task (str): One of classification, entailment, similarity,
+            or multiple_choice.
+        batch (list): List of task-specific example dictionaries.
+        special (tuple): (start, delim, extract) token IDs.
+
+    Returns:
+        tuple:
+            scores (torch.Tensor): Classification scores.
+            aux_loss (torch.Tensor): Auxiliary language-modelling loss.
+    """
+    if not batch:
+        raise ValueError("batch must contain at least one example.")
+
+    # Unpack the special token IDs.
+    start, delim, extract = special
+
+    # Determine the model's device.
+    device = next(model.parameters()).device
+
+    # Build task-specific sequences for every example.
+    # The nested structure preserves the order of examples and sequences.
+    sequences_by_example = [
+        build_inputs(task, example, start, delim, extract)
+        for example in batch
+    ]
+
+    # Validate the expected number of sequences per example.
+    if task in ("classification", "entailment"):
+        if any(len(sequences) != 1 for sequences in sequences_by_example):
+            raise ValueError(
+                f"{task} must produce exactly one sequence per example."
+            )
+
+    elif task == "similarity":
+        if any(len(sequences) != 2 for sequences in sequences_by_example):
+            raise ValueError(
+                "Similarity must produce exactly two sequences per example."
+            )
+
+    elif task == "multiple_choice":
+        n_answers = len(sequences_by_example[0])
+
+        if n_answers == 0:
+            raise ValueError("Multiple-choice examples need at least one answer.")
+
+        if any(len(sequences) != n_answers for sequences in sequences_by_example):
+            raise ValueError(
+                "All multiple-choice examples must have the same number of answers."
+            )
+
+    else:
+        raise ValueError(f"Unsupported task: {task}")
+
+    # Flatten sequences in example-by-example order.
+    all_sequences = [
+        sequence
+        for example_sequences in sequences_by_example
+        for sequence in example_sequences
+    ]
+
+    # Calculate the number of sequences and maximum sequence length.
+    N = len(all_sequences)
+    T = max(len(sequence) for sequence in all_sequences)
+
+    # Create right-padded token IDs and a boolean attention/loss mask.
+    # Padding uses token ID 0, while the mask identifies real tokens.
+    ids = torch.zeros(
+        (N, T),
+        dtype=torch.long,
+        device=device
+    )
+
+    mask = torch.zeros(
+        (N, T),
+        dtype=torch.bool,
+        device=device
+    )
+
+    # Store the actual length of every sequence.
+    lengths = []
+
+    for i, sequence in enumerate(all_sequences):
+        sequence_length = len(sequence)
+
+        if sequence_length == 0:
+            raise ValueError("Input sequences cannot be empty.")
+
+        # Copy the real tokens into the beginning of the padded row.
+        ids[i, :sequence_length] = torch.as_tensor(
+            sequence,
+            dtype=torch.long,
+            device=device
+        )
+
+        # Mark real tokens as valid.
+        mask[i, :sequence_length] = True
+
+        lengths.append(sequence_length)
+
+    # Convert sequence lengths into a tensor.
+    lengths = torch.tensor(
+        lengths,
+        dtype=torch.long,
+        device=device
+    )
+
+    # Perform one forward pass through the GPT-1 model.
+    logits, h = model(ids)
+
+    # Extract the final hidden state of each sequence.
+    # The last real token is the extract token.
+    row_indices = torch.arange(N, device=device)
+
+    h_extract = h[
+        row_indices,
+        lengths - 1
+    ]
+
+    # Apply the paper's classifier dropout (p = 0.1).
+    h_extract = F.dropout(
+        h_extract,
+        p=0.1,
+        training=model.training
+    )
+
+    # Generate task-specific classification scores.
+    if task in ("classification", "entailment"):
+
+        # One hidden representation per example.
+        scores = head(h_extract)
+
+    elif task == "similarity":
+
+        # Each example contributes two representations:
+        # one for (a, b) and another for (b, a).
+        h_pairs = h_extract.reshape(len(batch), 2, -1)
+
+        # Sum the two representations before classification.
+        combined = h_pairs[:, 0, :] + h_pairs[:, 1, :]
+
+        scores = head(combined)
+
+    else:
+        # Multiple choice: one score per candidate answer.
+        h_choices = h_extract.reshape(
+            len(batch),
+            n_answers,
+            -1
+        )
+
+        # The head produces one scalar score for each answer.
+        scores = head(h_choices).squeeze(-1)
+
+    # Calculate the auxiliary language-modelling loss.
+    # Only real tokens after the first token contribute.
+    aux_loss = lm_loss(logits, ids, mask=mask)
+
+    return scores, aux_loss
+
