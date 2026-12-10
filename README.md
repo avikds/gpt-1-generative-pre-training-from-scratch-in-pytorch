@@ -21,6 +21,7 @@ python scaffold.py
 - [x] **9.** pretrain
 - [x] **10.** build_inputs
 - [x] **11.** task_logits
+- [x] **12.** fine_tune
 
 ---
 

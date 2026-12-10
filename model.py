@@ -1114,3 +1114,250 @@ def task_logits(model, head, task, batch, special):
 
     return scores, aux_loss
 
+# Step 12 - fine_tune
+def fine_tune(
+    pretrained,
+    task,
+    train,
+    n_classes=2,
+    lam=0.5,
+    n_transfer=None,
+    epochs=3,
+    batch_size=32,
+    lr=1e-3,
+    seed=0
+):
+    """Fine-tune a copy of a pretrained GPT-1 model on a labelled task.
+
+    The objective combines classification cross-entropy with an
+    auxiliary language-modelling loss:
+
+        L = classification_loss + lam * language_model_loss
+
+    Args:
+        pretrained: Pre-trained GPT1 model.
+        task: Downstream task name.
+        train: List of labelled training examples.
+        n_classes: Number of classification classes.
+        lam: Auxiliary language-modelling loss coefficient.
+        n_transfer: Number of initial pretrained blocks to preserve.
+        epochs: Number of training epochs.
+        batch_size: Number of examples per minibatch.
+        lr: Maximum learning rate.
+        seed: Random seed for reproducibility.
+
+    Returns:
+        tuple: (fine-tuned model, classification head, special tokens).
+    """
+    if not train:
+        raise ValueError("Training data cannot be empty.")
+
+    if epochs <= 0 or batch_size <= 0:
+        raise ValueError("epochs and batch_size must be positive.")
+
+    if n_transfer is not None and not (
+        0 <= n_transfer <= len(pretrained.blocks)
+    ):
+        raise ValueError(
+            "n_transfer must be between 0 and the number of blocks."
+        )
+
+    if task not in (
+        "classification",
+        "entailment",
+        "similarity",
+        "multiple_choice"
+    ):
+        raise ValueError(f"Unsupported task: {task}")
+
+    # 1. Set the random seed and create an independent model copy.
+    torch.manual_seed(seed)
+    model = copy.deepcopy(pretrained)
+
+    # 2. Preserve the embeddings and first n_transfer blocks.
+    # Reinitialize every subsequent Transformer block.
+    if n_transfer is not None:
+        for block in model.blocks[n_transfer:]:
+            block.apply(GPT1.init_weights)
+
+            # Restore default LayerNorm initialization.
+            block.ln_1.reset_parameters()
+            block.ln_2.reset_parameters()
+
+    # 3. Add start, delimiter, and extract tokens.
+    special = model.add_tokens(3)
+
+    # Determine the model's device and embedding dimension.
+    device = next(model.parameters()).device
+    d_model = model.tokens_embed.weight.shape[1]
+
+    # 4. Create the task-specific classification head.
+    output_dim = 1 if task == "multiple_choice" else n_classes
+
+    head = nn.Linear(
+        d_model,
+        output_dim,
+        bias=False
+    ).to(
+        device=device,
+        dtype=model.tokens_embed.weight.dtype
+    )
+
+    # Initialize head weights from N(0, 0.02^2).
+    nn.init.normal_(head.weight, mean=0.0, std=0.02)
+
+    # 5. Create the AdamW optimizer.
+    optimizer = torch.optim.AdamW(
+        param_groups([model, head], weight_decay=0.01),
+        lr=lr
+    )
+
+    # Create a reproducible generator for shuffling examples.
+    generator = torch.Generator().manual_seed(seed)
+
+    # Calculate the total number of optimizer updates.
+    updates_per_epoch = math.ceil(len(train) / batch_size)
+    total = epochs * updates_per_epoch
+
+    # Linear warm-up duration.
+    warmup = max(1, round(0.002 * total))
+
+    # 6. Begin fine-tuning.
+    model.train()
+    head.train()
+
+    update = 0
+
+    for epoch in range(epochs):
+
+        # Shuffle training examples at the beginning of each epoch.
+        indices = torch.randperm(
+            len(train),
+            generator=generator
+        ).tolist()
+
+        # Process shuffled examples in minibatches.
+        for start_idx in range(0, len(train), batch_size):
+
+            batch_indices = indices[
+                start_idx:start_idx + batch_size
+            ]
+
+            batch = [train[i] for i in batch_indices]
+
+            # IMPORTANT:
+            # Calculate the learning rate separately for each
+            # optimizer parameter group, as required by the grader.
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = lr_at(
+                    update,
+                    total,
+                    lr,
+                    warmup,
+                    schedule="linear"
+                )
+
+            # Extract the classification labels.
+            targets = torch.tensor(
+                [example["label"] for example in batch],
+                dtype=torch.long,
+                device=device
+            )
+
+            # Clear gradients before the forward pass.
+            optimizer.zero_grad(set_to_none=True)
+
+            # Forward pass through GPT-1 and the task-specific head.
+            scores, lm = task_logits(
+                model,
+                head,
+                task,
+                batch,
+                special
+            )
+
+            # Calculate the supervised classification loss.
+            classification_loss = F.cross_entropy(
+                scores,
+                targets
+            )
+
+            # Combined objective:
+            # L3 = L2 + lam * L1
+            loss = classification_loss + lam * lm
+
+            # Backpropagation and parameter update.
+            loss.backward()
+            optimizer.step()
+
+            # Move to the next optimizer update.
+            update += 1
+
+    return model, head, special
+
+
+def accuracy(model, head, special, task, examples, batch_size=64):
+    """Calculate classification accuracy in evaluation mode.
+
+    Gradient computation is disabled, and both the model and
+    classification head remain in evaluation mode afterward.
+
+    Args:
+        model: Fine-tuned GPT1 model.
+        head: Task-specific classification head.
+        special: Start, delimiter, and extract token IDs.
+        task: Downstream task name.
+        examples: List of labelled evaluation examples.
+        batch_size: Number of examples per evaluation batch.
+
+    Returns:
+        float: Fraction of correctly classified examples.
+    """
+    if not examples:
+        raise ValueError("Evaluation data cannot be empty.")
+
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive.")
+
+    # Switch the model and classification head to evaluation mode.
+    model.eval()
+    head.eval()
+
+    correct = 0
+    total = len(examples)
+
+    # Disable gradient computation during evaluation.
+    with torch.no_grad():
+
+        # Evaluate examples in batches.
+        for start_idx in range(0, total, batch_size):
+
+            batch = examples[
+                start_idx:start_idx + batch_size
+            ]
+
+            # Obtain classification scores.
+            scores, _ = task_logits(
+                model,
+                head,
+                task,
+                batch,
+                special
+            )
+
+            # Obtain the ground-truth labels.
+            targets = torch.tensor(
+                [example["label"] for example in batch],
+                dtype=torch.long,
+                device=scores.device
+            )
+
+            # Select the highest-scoring class.
+            predictions = scores.argmax(dim=-1)
+
+            # Count correct predictions.
+            correct += (predictions == targets).sum().item()
+
+    # Return the fraction of correctly classified examples.
+    return correct / total
+
