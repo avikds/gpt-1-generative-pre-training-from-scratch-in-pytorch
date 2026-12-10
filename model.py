@@ -1361,3 +1361,186 @@ def accuracy(model, head, special, task, examples, batch_size=64):
     # Return the fraction of correctly classified examples.
     return correct / total
 
+# Step 13 - zero_shot
+def avg_logprob(model, context, continuation):
+    """Calculate the average log-probability of a continuation.
+
+    Each continuation token is predicted using the preceding context
+    and any earlier tokens from the continuation itself.
+
+    A single forward pass is performed in evaluation mode without
+    gradient computation.
+
+    Args:
+        model (GPT1): Pre-trained GPT-1 language model.
+        context (list): Non-empty list of preceding token IDs.
+        continuation (list): Non-empty list of token IDs to evaluate.
+
+    Returns:
+        float: Mean log-probability of the continuation tokens.
+    """
+    # Validate the input sequences.
+    if not context:
+        raise ValueError("context must be non-empty.")
+
+    if not continuation:
+        raise ValueError("continuation must be non-empty.")
+
+    # Ensure the combined sequence fits within the model's context window.
+    if len(context) + len(continuation) > model.n_ctx:
+        raise ValueError("Combined sequence exceeds the model context length.")
+
+    # Determine the model's device.
+    device = next(model.parameters()).device
+
+    # Combine context and continuation into one input sequence.
+    sequence = list(context) + list(continuation)
+
+    idx = torch.tensor(
+        sequence,
+        dtype=torch.long,
+        device=device
+    ).unsqueeze(0)
+
+    # Switch the model to evaluation mode.
+    model.eval()
+
+    # Perform one forward pass without calculating gradients.
+    with torch.no_grad():
+        logits, _ = model(idx)
+
+        # The first continuation token is predicted by the
+        # final context position.
+        start = len(context) - 1
+        end = len(context) + len(continuation) - 1
+
+        # Select logits corresponding to continuation predictions.
+        continuation_logits = logits[:, start:end, :]
+
+        # Obtain the actual continuation token IDs.
+        targets = torch.tensor(
+            continuation,
+            dtype=torch.long,
+            device=device
+        ).unsqueeze(0)
+
+        # Calculate log-probabilities over the vocabulary.
+        log_probs = F.log_softmax(
+            continuation_logits,
+            dim=-1
+        )
+
+        # Extract the log-probability assigned to each actual token.
+        token_log_probs = log_probs.gather(
+            dim=-1,
+            index=targets.unsqueeze(-1)
+        ).squeeze(-1)
+
+        # Return the mean continuation log-probability.
+        return float(token_log_probs.mean().item())
+
+
+def zero_shot(model, kind, example, words, threshold=0.0):
+    """Solve downstream tasks using GPT-1's zero-shot heuristics.
+
+    Supported tasks:
+
+        cloze:
+            Select the answer with the highest average log-probability.
+
+        acceptability:
+            Determine whether the text's average log-probability
+            meets the specified threshold.
+
+        sentiment:
+            Compare the likelihood of 'very happy' and 'very sad'
+            continuations using their total log-probabilities.
+
+    Args:
+        model (GPT1): Pre-trained GPT-1 language model.
+        kind (str): One of "cloze", "acceptability", or "sentiment".
+        example (dict): Task-specific input fields.
+        words (dict): Token-ID lists for "eos", "very", "happy", and "sad".
+        threshold (float): Minimum average log-probability for acceptability.
+
+    Returns:
+        int: Predicted answer or binary classification label.
+    """
+    # Keep the model in evaluation mode.
+    model.eval()
+
+    # Retrieve the end-of-story token ID.
+    eos = words["eos"]
+
+    if kind == "cloze":
+
+        # Retrieve the context and candidate answers.
+        context = [eos] + list(example["context"])
+        answers = example["answers"]
+
+        if not answers:
+            raise ValueError("Cloze tasks must contain at least one answer.")
+
+        # Calculate the average log-probability of each answer.
+        scores = [
+            avg_logprob(model, context, answer)
+            for answer in answers
+        ]
+
+        # Return the index of the highest-scoring answer.
+        # max() selects the first index when scores are tied.
+        return max(
+            range(len(scores)),
+            key=lambda i: scores[i]
+        )
+
+    elif kind == "acceptability":
+
+        # Evaluate the probability of the supplied text
+        # starting from the end-of-story token.
+        context = [eos]
+        continuation = list(example["text"])
+
+        score = avg_logprob(
+            model,
+            context,
+            continuation
+        )
+
+        # Return 1 if the score meets the threshold, otherwise 0.
+        return int(score >= threshold)
+
+    elif kind == "sentiment":
+
+        # Construct the shared context:
+        # [eos] + text + very
+        context = (
+            [eos]
+            + list(example["text"])
+            + list(words["very"])
+        )
+
+        # Calculate the average log-probability of each sentiment word.
+        happy_avg = avg_logprob(
+            model,
+            context,
+            words["happy"]
+        )
+
+        sad_avg = avg_logprob(
+            model,
+            context,
+            words["sad"]
+        )
+
+        # Convert average log-probabilities into total
+        # log-probabilities for the complete candidate words.
+        happy_score = happy_avg * len(words["happy"])
+        sad_score = sad_avg * len(words["sad"])
+
+        # Return 0 for happy (including ties) and 1 for sad.
+        return 0 if happy_score >= sad_score else 1
+
+    else:
+        raise ValueError(f"Unsupported zero-shot task: {kind}")
+
