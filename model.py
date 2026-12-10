@@ -594,3 +594,55 @@ def lm_loss(logits, idx, mask=None):
     # Return the mean negative log-likelihood over valid targets.
     return loss.mean()
 
+# Step 6 - sample_batch
+def sample_batch(stream, batch_size, n_ctx, generator=None):
+    """Sample random contiguous sequences from a tokenized corpus.
+
+    Start positions are sampled uniformly from all valid positions,
+    including the final position that allows a complete n_ctx window.
+
+    Args:
+        stream (torch.Tensor): 1-D tensor containing token IDs.
+        batch_size (int): Number of sequences to sample.
+        n_ctx (int): Number of tokens in each sequence.
+        generator (torch.Generator, optional): Random number generator
+            for reproducible sampling.
+
+    Returns:
+        torch.Tensor: Sampled batch of shape (batch_size, n_ctx).
+    """
+    # Validate the input stream.
+    if stream.ndim != 1:
+        raise ValueError("stream must be a 1-D tensor.")
+
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive.")
+
+    if n_ctx <= 0:
+        raise ValueError("n_ctx must be positive.")
+
+    if len(stream) < n_ctx:
+        raise ValueError(
+            f"Stream length ({len(stream)}) must be at least n_ctx ({n_ctx})."
+        )
+
+    # Calculate the number of valid starting positions.
+    # The upper bound is exclusive, so add 1 to include the final valid start.
+    max_start = len(stream) - n_ctx + 1
+
+    # Sample all starting positions uniformly in a single operation.
+    starts = torch.randint(
+        low=0,
+        high=max_start,
+        size=(batch_size,),
+        generator=generator
+    )
+
+    # Extract contiguous sequences and combine them into a batch.
+    batch = torch.stack([
+        stream[int(start):int(start) + n_ctx]
+        for start in starts
+    ])
+
+    return batch
+
