@@ -12,6 +12,7 @@ python scaffold.py
 
 - [x] **1.** learn_bpe
 - [x] **2.** BPETokenizer
+- [x] **3.** Block
 
 ---
 

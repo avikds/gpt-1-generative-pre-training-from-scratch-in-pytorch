@@ -257,3 +257,125 @@ class BPETokenizer:
 
         return text
 
+# Step 3 - Block
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class Block(nn.Module):
+    """A GPT-1 Transformer block with causal self-attention and a GELU FFN.
+
+    Each sub-layer uses a residual connection followed by layer
+    normalization (post-normalization).
+    """
+
+    def __init__(self, d_model, n_heads, d_ff, dropout=0.1):
+        super().__init__()
+
+        if d_model <= 0 or n_heads <= 0 or d_ff <= 0:
+            raise ValueError("Model dimensions and number of heads must be positive.")
+
+        if d_model % n_heads != 0:
+            raise ValueError("d_model must be divisible by n_heads.")
+
+        self.n_heads = n_heads
+        self.head_dim = d_model // n_heads
+
+        # Project input into queries, keys, and values simultaneously.
+        self.c_attn = nn.Linear(d_model, 3 * d_model)
+
+        # Combine attention heads into the model dimension.
+        self.c_proj = nn.Linear(d_model, d_model)
+
+        # Position-wise feed-forward network.
+        self.c_fc = nn.Linear(d_model, d_ff)
+        self.c_out = nn.Linear(d_ff, d_model)
+
+        # Post-normalization layers.
+        self.ln_1 = nn.LayerNorm(d_model)
+        self.ln_2 = nn.LayerNorm(d_model)
+
+        # Dropout applied to attention weights and residual outputs.
+        self.attn_drop = nn.Dropout(dropout)
+        self.resid_drop = nn.Dropout(dropout)
+
+    def attention(self, x):
+        """Apply causal multi-head self-attention.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (B, T, d_model).
+
+        Returns:
+            torch.Tensor: Attention output of shape (B, T, d_model).
+        """
+        B, T, d_model = x.shape
+
+        # Generate queries, keys, and values in a single projection.
+        q, k, v = self.c_attn(x).chunk(3, dim=-1)
+
+        # Split the model dimension into multiple attention heads.
+        # Shape: (B, n_heads, T, head_dim).
+        q = q.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        k = k.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+        v = v.view(B, T, self.n_heads, self.head_dim).transpose(1, 2)
+
+        # Calculate scaled dot-product attention scores.
+        scores = torch.matmul(q, k.transpose(-2, -1))
+        scores = scores * (self.head_dim ** -0.5)
+
+        # Create a causal mask that prevents attending to future positions.
+        causal_mask = torch.triu(
+            torch.ones(T, T, device=x.device, dtype=torch.bool),
+            diagonal=1
+        )
+
+        # Mask future positions with negative infinity.
+        scores = scores.masked_fill(causal_mask, float("-inf"))
+
+        # Normalize attention scores and apply attention dropout.
+        attn_weights = F.softmax(scores, dim=-1)
+        attn_weights = self.attn_drop(attn_weights)
+
+        # Compute the weighted sum of values.
+        attn_output = torch.matmul(attn_weights, v)
+
+        # Combine all attention heads.
+        # Shape: (B, T, d_model).
+        attn_output = (
+            attn_output.transpose(1, 2)
+            .contiguous()
+            .view(B, T, d_model)
+        )
+
+        # Apply output projection and residual dropout.
+        attn_output = self.c_proj(attn_output)
+        attn_output = self.resid_drop(attn_output)
+
+        return attn_output
+
+    def forward(self, x):
+        """Apply attention and feed-forward sub-layers with residual connections.
+
+        Args:
+            x (torch.Tensor): Input tensor of shape (B, T, d_model).
+
+        Returns:
+            torch.Tensor: Transformed tensor of shape (B, T, d_model).
+        """
+        # First sub-layer: causal attention, residual addition, and LayerNorm.
+        x1 = self.ln_1(x + self.attention(x))
+
+        # Second sub-layer: feed-forward network with GELU activation.
+        ff_output = self.c_fc(x1)
+        ff_output = F.gelu(ff_output)
+        ff_output = self.c_out(ff_output)
+
+        # Apply residual dropout before the residual addition.
+        ff_output = self.resid_drop(ff_output)
+
+        # Second residual connection followed by LayerNorm.
+        out = self.ln_2(x1 + ff_output)
+
+        return out
+
