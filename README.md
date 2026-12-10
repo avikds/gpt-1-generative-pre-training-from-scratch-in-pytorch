@@ -11,6 +11,7 @@ python scaffold.py
 ## Steps
 
 - [x] **1.** learn_bpe
+- [x] **2.** BPETokenizer
 
 ---
 
