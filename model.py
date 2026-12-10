@@ -8,6 +8,7 @@ import numpy as np
 
 # Step 1 - learn_bpe
 import re
+import copy
 import collections
 
 WORD_PATTERN = re.compile(r"[a-z]+|[0-9]|[^\sa-z0-9]")
