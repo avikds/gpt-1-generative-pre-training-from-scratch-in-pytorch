@@ -18,6 +18,7 @@ python scaffold.py
 - [x] **6.** sample_batch
 - [x] **7.** param_groups
 - [x] **8.** lr_at
+- [x] **9.** pretrain
 
 ---
 

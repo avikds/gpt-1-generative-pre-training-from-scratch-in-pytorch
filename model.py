@@ -744,3 +744,103 @@ def lr_at(step, total, max_lr, warmup, schedule="cosine"):
 
     return float(lr)
 
+# Step 9 - pretrain
+def pretrain(
+    model,
+    stream,
+    n_steps,
+    batch_size,
+    max_lr,
+    warmup,
+    weight_decay=0.01,
+    generator=None,
+    callback=None
+):
+    """Pre-train a GPT-1 model using autoregressive language modelling.
+
+    Uses AdamW with decoupled weight decay, random contiguous minibatches,
+    and a linear warm-up followed by cosine learning-rate decay.
+
+    Args:
+        model (GPT1): GPT-1 language model to pre-train.
+        stream (torch.Tensor): One-dimensional tokenized corpus.
+        n_steps (int): Total number of optimizer updates.
+        batch_size (int): Number of sequences per minibatch.
+        max_lr (float): Maximum learning rate.
+        warmup (int): Number of linear warm-up updates.
+        weight_decay (float): Weight decay coefficient.
+        generator (torch.Generator, optional): Random generator for
+            reproducible minibatch sampling.
+        callback (callable, optional): Function called after each update
+            with arguments (step, model).
+
+    Returns:
+        list: Training losses recorded after each optimizer update.
+    """
+    # Create one AdamW optimizer for the entire training run.
+    optimizer = torch.optim.AdamW(
+        param_groups([model], weight_decay=weight_decay),
+        lr=max_lr
+    )
+
+    # Determine the model's device.
+    device = next(model.parameters()).device
+
+    # Store the training loss after every update.
+    losses = []
+
+    # Enable training mode.
+    model.train()
+
+    # Perform the specified number of training updates.
+    for t in range(n_steps):
+
+        # Calculate the learning rate using linear warm-up
+        # followed by cosine decay.
+        current_lr = lr_at(
+            t,
+            n_steps,
+            max_lr,
+            warmup,
+            schedule="cosine"
+        )
+
+        # Update the learning rate of every optimizer parameter group.
+        for param_group in optimizer.param_groups:
+            param_group["lr"] = current_lr
+
+        # Sample a random batch of contiguous token sequences.
+        idx = sample_batch(
+            stream,
+            batch_size,
+            model.n_ctx,
+            generator=generator
+        ).to(device)
+
+        # Forward pass: obtain next-token logits.
+        logits, _ = model(idx)
+
+        # Calculate the autoregressive language-modelling loss.
+        loss = lm_loss(logits, idx)
+
+        # Clear gradients from the previous update.
+        optimizer.zero_grad(set_to_none=True)
+
+        # Backpropagate the loss.
+        loss.backward()
+
+        # Update model parameters.
+        optimizer.step()
+
+        # Record the loss as a Python float.
+        losses.append(float(loss.detach().item()))
+
+        # Execute the optional callback after the optimizer update.
+        if callback is not None:
+            callback(t + 1, model)
+
+            # Restore training mode in case the callback evaluated the model.
+            model.train()
+
+    return losses
+
