@@ -14,6 +14,7 @@ python scaffold.py
 - [x] **2.** BPETokenizer
 - [x] **3.** Block
 - [x] **4.** GPT1
+- [x] **5.** lm_loss
 
 ---
 

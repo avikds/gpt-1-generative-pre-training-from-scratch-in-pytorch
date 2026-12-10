@@ -530,3 +530,67 @@ class GPT1(nn.Module):
         # Return the vocabulary IDs of the newly added tokens.
         return list(range(old_vocab_size, old_vocab_size + n))
 
+# Step 5 - lm_loss
+def lm_loss(logits, idx, mask=None):
+    """Calculate the mean next-token negative log-likelihood.
+
+    At position t, logits predict the token at position t + 1.
+    When a mask is provided, only targets marked as True contribute
+    to the final mean loss.
+
+    Args:
+        logits (torch.Tensor): Model predictions of shape (B, T, V).
+        idx (torch.Tensor): Target token IDs of shape (B, T).
+        mask (torch.Tensor, optional): Boolean mask of shape (B, T).
+            True indicates a real token; False indicates padding.
+
+    Returns:
+        torch.Tensor: Scalar mean negative log-likelihood loss.
+    """
+    # Validate input dimensions.
+    if logits.ndim != 3 or idx.ndim != 2:
+        raise ValueError("logits must be 3D and idx must be 2D.")
+
+    if logits.shape[:2] != idx.shape:
+        raise ValueError(
+            "The batch and sequence dimensions of logits and idx must match."
+        )
+
+    if mask is not None and mask.shape != idx.shape:
+        raise ValueError("mask must have the same shape as idx.")
+
+    # Shift logits and targets for next-token prediction.
+    # Position t predicts the token at position t + 1.
+    shift_logits = logits[:, :-1, :].contiguous()
+    shift_targets = idx[:, 1:].contiguous()
+
+    # No next-token predictions are available for sequences of length 1.
+    if shift_targets.numel() == 0:
+        return logits.sum() * 0.0
+
+    # Calculate negative log-likelihood for every predicted token.
+    # Reduction is set to 'none' so masking can be applied afterward.
+    loss = F.cross_entropy(
+        shift_logits.reshape(-1, shift_logits.size(-1)),
+        shift_targets.reshape(-1),
+        reduction="none"
+    )
+
+    # Apply the optional padding mask.
+    if mask is not None:
+        # A target at position t + 1 is valid only when mask[t + 1] is True.
+        valid_mask = mask[:, 1:].to(
+            device=logits.device,
+            dtype=torch.bool
+        ).reshape(-1)
+
+        # Keep losses corresponding only to valid target tokens.
+        loss = loss[valid_mask]
+
+        # Avoid division by zero when every target is padding.
+        if loss.numel() == 0:
+            return logits.sum() * 0.0
+
+    # Return the mean negative log-likelihood over valid targets.
+    return loss.mean()
+
